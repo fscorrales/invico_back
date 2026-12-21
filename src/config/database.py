@@ -54,6 +54,7 @@ COLLECTIONS = [
     "sgv_saldos_barrios_evolucion",
     "sgv_obras_recuperadas",
     "sgv_obras_desactivadas",
+    "sgo_listado_obras",
     "control_recursos",
     "control_aporte_empresario",
     "control_obras",
