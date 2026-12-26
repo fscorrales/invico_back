@@ -17,7 +17,7 @@ from passlib.context import CryptContext
 from ...config import settings  # Asegúrate que JWT_SECRET esté aquí
 from ..schemas import LoginUser, PublicStoredUser
 
-token_expiration_time = timedelta(days=1)
+token_expiration_time = timedelta(hours=6)
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # Configuración única de JWT (Obligatoria)
@@ -95,7 +95,7 @@ class Authorization:
 
         Los tokens emitidos antes del cambio traen `role: "admin"` (string);
         los nuevos traen `roles: ["admin", ...]`. Soportamos ambos durante
-        la vigencia de los tokens (1 día).
+        la vigencia de los tokens (6 horas).
         """
         roles = payload.get("roles")
         if isinstance(roles, list) and roles:
