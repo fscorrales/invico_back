@@ -18,11 +18,46 @@ from ...utils import (
 )
 from ..repositories import HonorariosRepositoryDependency
 from ..schemas import (
+    HonorariosAgregado,
     HonorariosDocument,
     HonorariosFullFilter,
     HonorariosLiteFilter,
     HonorariosReport,
     HonorariosUpdate,
+)
+
+# -------------------------------------------------
+# Parámetros de la agregación de la colección ``slave_honorarios``
+# (ruta ``GET /slave/honorarios/agregados``).
+#
+# CLAVES_AGRUPACION define la granularidad de la fila agregada:
+# carátula del comprobante + actividad/partida, de modo que la vista
+# puede reconstruir la grilla (re-agrupando por la carátula), el
+# panel de detalle (por actividad/partida) y el Excel, sin bajar la
+# colección completa. CAMPOS_SUMA son los importes y retenciones que
+# se suman en el pipeline (la suma de sumas por comprobante coincide
+# con el total crudo: la suma es aditiva).
+CLAVES_AGRUPACION: tuple[str, ...] = (
+    "ejercicio",
+    "mes",
+    "fecha",
+    "nro_comprobante",
+    "tipo",
+    "cta_cte",
+    "actividad",
+    "partida",
+)
+CAMPOS_SUMA: tuple[str, ...] = (
+    "iibb",
+    "lp",
+    "sellos",
+    "seguro",
+    "otras_retenciones",
+    "anticipo",
+    "descuento",
+    "mutual",
+    "embargo",
+    "importe_bruto",
 )
 
 
@@ -107,6 +142,105 @@ class HonorariosService(
         return self.export_to_excel(
             data_pairs=[(df, "SLAVE_HONORARIOS")], filename="slave_honorarios.xlsx"
         )
+
+    # -------------------------------------------------
+    async def get_agregados(
+        self, params: HonorariosFullFilter
+    ) -> List[HonorariosAgregado]:
+        """Devuelve la colección agregada por carátula + actividad/partida.
+
+        Ejecuta un pipeline de agregación de MongoDB
+        (``$match`` + ``$group`` + ``$project`` + ``$sort``) en lugar
+        de descargar todos los documentos. El ``$match`` reutiliza
+        exactamente los mismos filtros que el GET genérico
+        (``ejercicio`` en coma-separada -> ``$in``, ``queryFilter``),
+        por lo que la vista puede llamarla con los mismos parámetros.
+
+        ``limit``/``offset``/``sort`` de los params NO aplican: el
+        orden es fijo (``fecha`` desc, ``nro_comprobante`` asc) y el
+        volumen ya viene reducido por el ``$group``.
+
+        Args:
+            params: Filtros de la petición (``HonorariosFullFilter``).
+
+        Returns:
+            Lista de filas agregadas validadas contra
+            ``HonorariosAgregado``.
+
+        Raises:
+            HTTPException 500: Si la agregación falla.
+        """
+        try:
+            group_stage: dict = {
+                "_id": {
+                    clave: f"${clave}" for clave in CLAVES_AGRUPACION
+                },
+                # Documentos originales que componen el grupo
+                # (auditoría; las líneas reales las consulta el front
+                # por comprobante).
+                "lineas": {"$sum": 1},
+            }
+            for campo in CAMPOS_SUMA:
+                group_stage[campo] = {"$sum": f"${campo}"}
+
+            pipeline: list[dict] = [
+                {"$match": params.get_full_filter()},
+                {"$group": group_stage},
+                {
+                    "$project": {
+                        "_id": 0,
+                        **{
+                            clave: f"$_id.{clave}"
+                            for clave in CLAVES_AGRUPACION
+                        },
+                        "lineas": 1,
+                        **{campo: 1 for campo in CAMPOS_SUMA},
+                    }
+                },
+                {"$sort": {"fecha": -1, "nro_comprobante": 1}},
+            ]
+
+            cursor = self.repository.collection.aggregate(pipeline)
+            documentos = await cursor.to_list(length=None)
+            return [HonorariosAgregado(**doc) for doc in documentos]
+        except Exception as e:
+            self._handle_error("Error obteniendo los honorarios agregados", e)
+
+    # -------------------------------------------------
+    async def get_by_nro_comprobante(
+        self, nro_comprobante: str
+    ) -> List[HonorariosDocument]:
+        """Devuelve las líneas COMPLETAS (sin agregar) de un comprobante.
+
+        Ruta dedicada ``GET /slave/honorarios/comprobante/
+        {nro_comprobante}``: evita los problemas de parseo del
+        ``queryFilter`` (coma como separador, ``=`` como operador y
+        ``format_value`` convirtiendo valores numéricos a ``int``).
+        La usa el modal de edición de la vista Slave para resolver
+        ``df_docs`` (cuit, nombre_completo, importes, id de cada
+        línea), ya que la grilla trabaja con el df agregado.
+
+        Args:
+            nro_comprobante: Nro. completo del comprobante
+                (``"00000/aa"``).
+
+        Returns:
+            Lista de documentos de la colección; vacía si no existe.
+
+        Raises:
+            HTTPException 500: Si la consulta falla.
+        """
+        try:
+            documentos = await self.repository.get_many_by_fields(
+                {"nro_comprobante": nro_comprobante}
+            )
+            return [HonorariosDocument(**doc) for doc in documentos]
+        except Exception as e:
+            self._handle_error(
+                f"Error obteniendo las líneas del comprobante "
+                f"{nro_comprobante}",
+                e,
+            )
 
     # -------------------------------------------------
     async def get_tipos_comprobantes(self) -> List[str]:

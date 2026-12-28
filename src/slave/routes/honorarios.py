@@ -1,8 +1,11 @@
-from typing import List
+from typing import Annotated, List
+
+from fastapi import Depends
 
 from ...auth.services import AuthorizationDependency
 from ...utils.router_factory import GenericRouterFactory
 from ..schemas import (  # El esquema de parámetros para el filtro
+    HonorariosAgregado,
     HonorariosDocument,
     HonorariosFullFilter,
     HonorariosLiteFilter,
@@ -20,6 +23,53 @@ factory = GenericRouterFactory(
 )
 
 honorarios_router = factory.get_router()
+
+
+# -------------------------------------------------
+@honorarios_router.get(
+    "/agregados",
+    name="Get Honorarios Agregados",
+    response_model=List[HonorariosAgregado],
+    description=(
+        "Colección agregada por carátula (ejercicio, mes, fecha, "
+        "nro_comprobante, tipo, cta_cte) + actividad/partida, con la "
+        "suma de importes y retenciones y el conteo 'lineas'. Pensada "
+        "para la grilla de la vista Slave: evita descargar la "
+        "colección completa. Acepta los mismos filtros que el GET "
+        "genérico (ejercicio, queryFilter); no aplica limit/offset."
+    ),
+)
+async def get_honorarios_agregados(
+    params: Annotated[HonorariosFullFilter, Depends()],
+    service: HonorariosServiceDependency,
+    security: AuthorizationDependency,
+):
+    security.is_admin_or_user_or_raise()
+    return await service.get_agregados(params=params)
+
+
+# -------------------------------------------------
+@honorarios_router.get(
+    "/comprobante/{nro_comprobante:path}",
+    name="Get Lineas por Nro Comprobante",
+    response_model=List[HonorariosDocument],
+    description=(
+        "Líneas COMPLETAS (sin agregar) de un comprobante, con el "
+        "detalle de línea (cuit, nombre_completo, actividad, partida, "
+        "importes, id). La usa el modal de edición de la vista Slave, "
+        "ya que la grilla trabaja con /agregados. Usa :path para "
+        "aceptar el nro completo '00000/aa'."
+    ),
+)
+async def get_lineas_by_nro_comprobante(
+    nro_comprobante: str,
+    service: HonorariosServiceDependency,
+    security: AuthorizationDependency,
+):
+    security.is_admin_or_user_or_raise()
+    return await service.get_by_nro_comprobante(
+        nro_comprobante=nro_comprobante
+    )
 
 
 # -------------------------------------------------
